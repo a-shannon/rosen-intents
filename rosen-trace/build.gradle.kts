@@ -36,6 +36,7 @@ dependencies {
     testImplementation(kotlin("test"))
     testImplementation("io.ktor:ktor-server-test-host:$ktorVersion")
     testImplementation("io.ktor:ktor-client-mock:$ktorVersion")
+    testImplementation("io.zonky.test:embedded-postgres:2.0.7")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 

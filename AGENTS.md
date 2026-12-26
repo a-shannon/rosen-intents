@@ -25,7 +25,8 @@ The existing `rosen-operator` is an oracle-operator daemon. Its MCP interface is
 - `rosen-connector-{monero,bitcoin,ergo,tron,ethereum,firo,parano1d}`: chain-specific receipt/evidence adapters and tests.
 - `rosen-operator`: production operator daemon, live deployment drivers, monitoring, and MCP.
 - `rosen-service`: production swap service for bots and agents, with authenticated HTTPS/MCP APIs, durable deal/nonce/outbox state, Nostr quorum collection, evidence rechecks, and direct/dispute settlement.
-- `rosen-trace`: trace collection, persistence, export, and visualization.
+- `rosen-trace`: trace collection, persistence, authenticated deal/deployment search, redacted flow APIs, export, and visualization.
+- `rosen-monitor`: read-only multi-deployment protocol history, active/past deals, service/asset statistics, disputes, issue detection, runtime collectors, Prometheus monitoring, and combined chain/trace dashboards. Configuration and APIs are documented in `specs/rosen-monitor.md`.
 
 ## Build and verification
 
@@ -86,6 +87,13 @@ Focused tests are useful during development, but a final change requires the ful
 - Transaction factories, deployment factories, indexers, and contracts must use the same timing and deployment manifest.
 - Preserve idempotent watch, nonce, txid, and signature behavior. Recovery must not create a second payment, settlement, or dissolution transaction.
 - Dissolution signatures are explicit manual approvals bound to the current tracker. Persist terminal dissolved-pool markers in indexer snapshots, disable further automation after dissolution, and restore the active pool if the dissolution block reorgs.
+
+### Protocol monitoring
+
+- `rosen-monitor` treats confirmed Ergo history and each deployment manifest as authoritative. Runtime and trace samples are supplementary observations and must not overwrite canonical state.
+- Keep terminal history, statistics, and issues consistent across restart and reorg replay. Write block journals, snapshots, and derived projections atomically.
+- Do not expose clear address openings, proofs, keys, tokens, private Nostr content, or full trace payloads. Keep deal, trace, transaction, address, and unbounded asset labels out of Prometheus metrics.
+- Trace collection uses authenticated deal/deployment search and redacted flow APIs. Preserve idempotent observation refreshes and multiple traces per deal.
 
 ### Bot/agent swap service
 

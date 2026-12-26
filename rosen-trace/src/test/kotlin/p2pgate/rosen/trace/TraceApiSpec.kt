@@ -63,4 +63,30 @@ class TraceApiSpec {
         application { traceApi(InMemoryTraceStore(), "secret") }
         assertEquals(HttpStatusCode.Unauthorized, client.post("/v1/trace").status)
     }
+
+    @Test
+    fun `authenticated search finds deals and redacts monitor flows`() = testApplication {
+        val store = InMemoryTraceStore()
+        application { traceApi(store, "ingest-secret", "read-secret") }
+        val dealId = "04".repeat(32)
+        val envelope = ProtocolEnvelope.create(
+            "01".repeat(32), "02".repeat(32), "03".repeat(32), MessageTypes.WATCH_REQUEST,
+            JsonObject(mapOf("dealId" to JsonPrimitive(dealId))), "user", 100, 120,
+        )
+        val message = traceMessage(envelope, "user", "vault", TraceTransport.HTTPS, "proofs", "secret-payload", false)
+        store.record(TraceRecord(message, traceObservation(message, TracePhase.COMPLETE, "vault", "completed", 102)))
+
+        assertEquals(HttpStatusCode.Unauthorized, client.get("/v1/traces?dealId=$dealId").status)
+        val page = client.get("/v1/traces?dealId=$dealId&deploymentId=${envelope.deploymentId}") {
+            header("Authorization", "Bearer read-secret")
+        }
+        assertEquals(HttpStatusCode.OK, page.status)
+        assertTrue(page.bodyAsText().contains(dealId))
+        assertEquals(HttpStatusCode.Unauthorized, client.get("/v1/traces/${envelope.traceId}?redacted=true").status)
+        val flow = client.get("/v1/traces/${envelope.traceId}?redacted=true") {
+            header("Authorization", "Bearer read-secret")
+        }.bodyAsText()
+        assertTrue(flow.contains(envelope.traceId))
+        assertFalse(flow.contains("secret-payload"))
+    }
 }

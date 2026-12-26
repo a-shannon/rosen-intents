@@ -15,7 +15,12 @@ class PostgresTraceStore(jdbcUrl: String, properties: Properties = Properties())
         connection.createStatement().use {
             it.executeUpdate("CREATE TABLE IF NOT EXISTS trace_messages(message_id TEXT PRIMARY KEY, trace_id TEXT NOT NULL, deal_id TEXT, request_id TEXT, message_json TEXT NOT NULL)")
             it.executeUpdate("CREATE TABLE IF NOT EXISTS trace_observations(observation_id TEXT PRIMARY KEY, message_id TEXT NOT NULL, trace_id TEXT NOT NULL, recorded_at BIGINT NOT NULL, observation_json TEXT NOT NULL)")
+            it.executeUpdate("ALTER TABLE trace_messages ADD COLUMN IF NOT EXISTS deployment_id TEXT")
+            it.executeUpdate("ALTER TABLE trace_messages ADD COLUMN IF NOT EXISTS sent_at BIGINT")
+            it.executeUpdate("UPDATE trace_messages SET deployment_id=message_json::jsonb->>'deploymentId', sent_at=(message_json::jsonb->>'sentAt')::bigint WHERE deployment_id IS NULL OR sent_at IS NULL")
             it.executeUpdate("CREATE INDEX IF NOT EXISTS trace_message_flow ON trace_messages(trace_id)")
+            it.executeUpdate("CREATE INDEX IF NOT EXISTS trace_message_deal ON trace_messages(deal_id, sent_at, trace_id)")
+            it.executeUpdate("CREATE INDEX IF NOT EXISTS trace_message_deployment ON trace_messages(deployment_id, sent_at, trace_id)")
             it.executeUpdate("CREATE INDEX IF NOT EXISTS trace_observation_flow ON trace_observations(trace_id, recorded_at)")
         }
     }
@@ -25,13 +30,17 @@ class PostgresTraceStore(jdbcUrl: String, properties: Properties = Properties())
         connection.autoCommit = false
         try {
             connection.prepareStatement(
-                "INSERT INTO trace_messages VALUES(?,?,?,?,?) ON CONFLICT(message_id) DO UPDATE SET message_json=EXCLUDED.message_json",
+                "INSERT INTO trace_messages(message_id,trace_id,deal_id,request_id,message_json,deployment_id,sent_at) VALUES(?,?,?,?,?,?,?) " +
+                    "ON CONFLICT(message_id) DO UPDATE SET trace_id=EXCLUDED.trace_id,deal_id=EXCLUDED.deal_id,request_id=EXCLUDED.request_id," +
+                    "message_json=EXCLUDED.message_json,deployment_id=EXCLUDED.deployment_id,sent_at=EXCLUDED.sent_at",
             ).use {
                 it.setString(1, record.message.messageId)
                 it.setString(2, record.message.traceId)
                 it.setString(3, record.message.dealId)
                 it.setString(4, record.message.requestId)
                 it.setString(5, json.encodeToString(TraceMessage.serializer(), record.message))
+                it.setString(6, record.message.deploymentId)
+                it.setLong(7, record.message.sentAt)
                 it.executeUpdate()
             }
             connection.prepareStatement("INSERT INTO trace_observations VALUES(?,?,?,?,?) ON CONFLICT(observation_id) DO NOTHING").use {
@@ -70,6 +79,32 @@ class PostgresTraceStore(jdbcUrl: String, properties: Properties = Properties())
                 generateSequence { if (rs.next()) rs.getString(1) else null }.toList()
             }
         }
+    }
+
+    override fun search(query: TraceSearchQuery): TraceSearchPage = synchronized(this) {
+        val conditions = mutableListOf<String>()
+        val parameters = mutableListOf<Any>()
+        query.dealId?.let { conditions += "deal_id=?"; parameters += it }
+        query.deploymentId?.let { conditions += "deployment_id=?"; parameters += it }
+        query.traceId?.let { conditions += "trace_id=?"; parameters += it }
+        query.from?.let { conditions += "sent_at>=?"; parameters += it }
+        query.to?.let { conditions += "sent_at<=?"; parameters += it }
+        val where = if (conditions.isEmpty()) "" else " WHERE " + conditions.joinToString(" AND ")
+        val ids = mutableListOf<String>()
+        connection.prepareStatement("SELECT DISTINCT trace_id FROM trace_messages$where").use { statement ->
+            parameters.forEachIndexed { index, value ->
+                when (value) {
+                    is String -> statement.setString(index + 1, value)
+                    is Long -> statement.setLong(index + 1, value)
+                }
+            }
+            statement.executeQuery().use { rs -> while (rs.next()) ids += rs.getString(1) }
+        }
+        val matches = ids.mapNotNull(::load).map { it.summary() }
+            .sortedWith(compareByDescending<TraceSummary> { it.lastActivityAt }.thenBy { it.traceId })
+        val items = matches.drop(query.cursor).take(query.limit)
+        val next = query.cursor + items.size
+        TraceSearchPage(items, if (next < matches.size) next.toString() else null)
     }
 
     override fun close() = connection.close()
