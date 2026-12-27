@@ -3,6 +3,7 @@ package p2pgate.rosen.monitor
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
@@ -26,6 +27,7 @@ class RuntimeCollectors(
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val unavailablePayload = JsonObject(mapOf("error" to JsonPrimitive("unavailable")))
 
     suspend fun poll() {
         services.forEach { endpoint -> pollService(endpoint) }
@@ -44,8 +46,14 @@ class RuntimeCollectors(
             store.recordRuntimeSample(RuntimeSample(store.deploymentId, endpoint.config.name, store.deploymentId, "service-status", now, healthy, payload.toString()))
             store.allDeals().filter { it.currentBoxId != null }.forEach { deal ->
                 val previous = store.runtimeSamples(deal.dealId).firstOrNull { it.source == endpoint.config.name && it.kind == "service-deal" }
-                val dealStatus = getObject(endpoint, "/v1/service/deals/${deal.dealId}")
-                val failed = dealStatus["pendingActions"]?.toString()?.contains("\"state\":\"FAILED\"") == true
+                val response = request(endpoint, "/v1/service/deals/${deal.dealId}")
+                val body = response.bodyAsText()
+                val parsed = runCatching { json.parseToJsonElement(body).jsonObject }
+                val dealStatus = if (response.status.isSuccess()) parsed.getOrThrow() else parsed.getOrDefault(unavailablePayload)
+                // Every service is asked about every open deal and answers unknown_deal for those of the others.
+                if ((dealStatus["error"] as? JsonPrimitive)?.content == "unknown_deal") return@forEach
+                val failed = !response.status.isSuccess() ||
+                    dealStatus["pendingActions"]?.toString()?.contains("\"state\":\"FAILED\"") == true
                 val enriched = withPendingSince(dealStatus, previous, clock())
                 store.recordRuntimeSample(RuntimeSample(store.deploymentId, endpoint.config.name, deal.dealId, "service-deal", clock(), !failed, enriched.toString()))
             }
@@ -89,8 +97,7 @@ class RuntimeCollectors(
     }
 
     private fun unavailable(endpoint: ResolvedMonitorEndpoint, kind: String, now: Long) {
-        store.recordRuntimeSample(RuntimeSample(store.deploymentId, endpoint.config.name, store.deploymentId, kind, now, false,
-            JsonObject(mapOf("error" to JsonPrimitive("unavailable"))).toString()))
+        store.recordRuntimeSample(RuntimeSample(store.deploymentId, endpoint.config.name, store.deploymentId, kind, now, false, unavailablePayload.toString()))
     }
 
     private fun withPendingSince(current: JsonObject, previous: RuntimeSample?, now: Long): JsonObject {
@@ -102,19 +109,21 @@ class RuntimeCollectors(
     }
 
     private suspend fun getObject(endpoint: ResolvedMonitorEndpoint, path: String, authenticated: Boolean = true): JsonObject {
-        val response = client.get(endpoint.config.url.trimEnd('/') + path) {
-            if (authenticated) header("Authorization", "Bearer ${endpoint.readToken}")
-        }
+        val response = request(endpoint, path, authenticated)
         val body = response.bodyAsText()
-        if (!response.status.isSuccess() && body.isBlank()) error("request failed")
+        // Readiness, the one request without a token, answers 503 with its reasons; any other error status is a failure.
+        if (!response.status.isSuccess() && (authenticated || body.isBlank())) error("request failed")
         return json.parseToJsonElement(body).jsonObject
     }
 
     private suspend fun getArray(endpoint: ResolvedMonitorEndpoint, path: String): JsonArray {
-        val response = client.get(endpoint.config.url.trimEnd('/') + path) {
-            header("Authorization", "Bearer ${endpoint.readToken}")
-        }
+        val response = request(endpoint, path)
         if (!response.status.isSuccess()) error("request failed")
         return json.parseToJsonElement(response.bodyAsText()) as JsonArray
     }
+
+    private suspend fun request(endpoint: ResolvedMonitorEndpoint, path: String, authenticated: Boolean = true): HttpResponse =
+        client.get(endpoint.config.url.trimEnd('/') + path) {
+            if (authenticated) header("Authorization", "Bearer ${endpoint.readToken}")
+        }
 }
