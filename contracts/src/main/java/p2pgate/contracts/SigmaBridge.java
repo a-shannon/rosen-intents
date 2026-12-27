@@ -131,6 +131,7 @@ public final class SigmaBridge {
     public static final class AvlInsertHelper {
         private final sigma.AvlTree tree;
         private final scorex.crypto.authds.avltree.batch.BatchAVLProver prover;
+        private final java.util.List<byte[][]> entries = new java.util.ArrayList<>();
 
         AvlInsertHelper(sigma.AvlTree tree, scorex.crypto.authds.avltree.batch.BatchAVLProver prover) {
             this.tree = tree;
@@ -143,6 +144,7 @@ public final class SigmaBridge {
 
         public void insert(byte[] key, byte[] value) {
             prover.performOneOperation(new scorex.crypto.authds.avltree.batch.Insert(key, value));
+            entries.add(new byte[][] {key, value});
         }
 
         public void lookup(byte[] key) {
@@ -161,6 +163,19 @@ public final class SigmaBridge {
 
         public byte[] digest() {
             return prover.digest();
+        }
+
+        /**
+         * An independent helper whose operations and proofs start from the current tree.
+         * It inserts the entries again, because two provers with the same nodes change each other's proofs.
+         */
+        public AvlInsertHelper copy() {
+            AvlInsertHelper copy = new AvlInsertHelper(
+                    tree.updateDigest(collFrom(prover.digest())),
+                    avlEmptyInsertOnly(prover.keyLength(), prover.valueLengthOpt()).prover);
+            entries.forEach(entry -> copy.insert(entry[0], entry[1]));
+            copy.proof(); // the next proof starts after these entries
+            return copy;
         }
     }
 

@@ -6,11 +6,13 @@ import p2pgate.contracts.SigmaBridge
 class PoolAvlRegistry(private val manifest: DeploymentManifest) : ChainAvlRegistry {
     private val provers = mutableMapOf<String, SigmaBridge.AvlInsertHelper>()
 
+    @Synchronized
     override fun rebuild(transactions: List<ChainTransaction>) {
         provers.clear()
         transactions.forEach(::apply)
     }
 
+    @Synchronized
     override fun apply(transaction: ChainTransaction) {
         transaction.outputs.forEach { output ->
             if (output.scriptHash == manifest.poolScriptHash && output.tokens.size == 3 && output.token(2).amount == manifest.initialOperatorTokens &&
@@ -48,5 +50,7 @@ class PoolAvlRegistry(private val manifest: DeploymentManifest) : ChainAvlRegist
         }
     }
 
-    fun helper(poolId: String): SigmaBridge.AvlInsertHelper = provers[poolId] ?: error("pool AVL prover is not tracked")
+    /** Prover for the next update of the confirmed tree. The tracked tree changes only through confirmed transactions. */
+    @Synchronized
+    fun helper(poolId: String): SigmaBridge.AvlInsertHelper = provers[poolId]?.copy() ?: error("pool AVL prover is not tracked")
 }
