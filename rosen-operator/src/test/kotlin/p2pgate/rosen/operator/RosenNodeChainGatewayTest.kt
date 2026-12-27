@@ -35,13 +35,15 @@ class RosenNodeChainGatewayTest {
             "2" to SigmaBridge.serializeConstant(SigmaBridge.bytesConst(ByteArray(32) { 4 })).toHex(),
             "5" to SigmaBridge.serializeConstant(SigmaBridge.bytesCollConst(listOf(ByteArray(65) { 5 }))).toHex(),
         ).entries.joinToString(",") { "\"${it.key}\":\"${it.value}\"" }
-        val block = """{"parentId":"parent","transactions":[{"id":"tx-id","inputs":[{"boxId":"input","extension":{$context}}],"dataInputs":[{"boxId":"input"}],"outputs":[$box]}]}"""
+        val signedInput = """{"boxId":"input","spendingProof":{"proofBytes":"","extension":{$context}}}"""
+        val block = """{"headerId":"block-1","transactions":[{"id":"tx-id","inputs":[$signedInput],"dataInputs":[{"boxId":"input"}],"outputs":[$box]}],"blockVersion":4,"size":1}"""
         var submitted = ""
         val client = HttpClient(MockEngine { request ->
             val path = request.url.encodedPath
             val body = when {
                 path == "/info" -> """{"fullHeight":1}"""
                 path == "/blocks/at/1" -> """["block-1"]"""
+                path == "/blocks/block-1/header" -> """{"id":"block-1","parentId":"parent","height":1}"""
                 path == "/blocks/block-1/transactions" -> block
                 path == "/blockchain/box/byId/input" -> input
                 path == "/blockchain/box/unspent/byAddress/addr" -> "[$box]"
@@ -57,6 +59,7 @@ class RosenNodeChainGatewayTest {
         val node = RosenErgoNode("http://node", client)
         val gateway = RosenNodeChainGateway(node)
         val parsed = gateway.blockAt(1)
+        assertEquals("parent", parsed.parentId)
         val transaction = parsed.transactions.single()
         assertEquals("tx-id", transaction.id)
         assertEquals(10, transaction.context[0]?.get(0)?.firstOrNull()?.toInt())

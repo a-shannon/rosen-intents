@@ -68,6 +68,9 @@ class RosenErgoNode(
     suspend fun headerIdAtHeight(height: Int): String =
         getJson("/blocks/at/$height", "block lookup")!!.jsonArray.first().jsonPrimitive.content
 
+    suspend fun headerById(headerId: String): JsonObject =
+        getJson("/blocks/$headerId/header", "header lookup")!!.jsonObject
+
     suspend fun blockTransactions(headerId: String): JsonObject =
         getJson("/blocks/$headerId/transactions", "block transactions")!!.jsonObject
 
