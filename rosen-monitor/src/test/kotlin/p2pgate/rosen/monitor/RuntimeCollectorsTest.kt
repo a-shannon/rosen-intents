@@ -72,6 +72,34 @@ class RuntimeCollectorsTest {
     }
 
     @Test
+    fun `earlier error of a deal ends when the service does not know the deal`() = runTest {
+        val fixture = MonitorFixture()
+        fixture.bootstrap()
+        fixture.commit()
+        var now = 1_000_000L
+        var dealAnswer = HttpStatusCode.InternalServerError to "internal_error"
+        val client = HttpClient(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/health/ready" -> respond("""{"ready":true,"reasons":[]}""")
+                "/v1/service/status" -> respond("""{"databaseUp":true}""")
+                else -> respond("""{"error":"${dealAnswer.second}"}""", dealAnswer.first)
+            }
+        })
+        val service = ResolvedMonitorEndpoint(MonitorEndpointConfig("service", "http://service", "SERVICE_TOKEN"), "read-token")
+        val collectors = RuntimeCollectors(fixture.store, listOf(service), emptyList(), client, 1_000) { now }
+        fun activeIssues() = fixture.store.allIssues().filter { it.key.startsWith("runtime:") && it.active }.map { it.rule }
+        collectors.poll()
+        assertEquals(listOf("RUNTIME_UNHEALTHY"), activeIssues())
+
+        dealAnswer = HttpStatusCode.BadRequest to "unknown_deal"
+        now += 2_000
+        collectors.poll()
+        assertEquals(emptyList(), activeIssues())
+        assertEquals(listOf("service-status"), fixture.store.runtimeSamples().map { it.kind })
+        client.close()
+    }
+
+    @Test
     fun `runtime collectors retain pending action age and flag it stuck`() = runTest {
         val fixture = MonitorFixture()
         fixture.bootstrap()

@@ -51,7 +51,11 @@ class RuntimeCollectors(
                 val parsed = runCatching { json.parseToJsonElement(body).jsonObject }
                 val dealStatus = if (response.status.isSuccess()) parsed.getOrThrow() else parsed.getOrDefault(unavailablePayload)
                 // Every service is asked about every open deal and answers unknown_deal for those of the others.
-                if ((dealStatus["error"] as? JsonPrimitive)?.content == "unknown_deal") return@forEach
+                // A sample from an earlier answer, such as a temporary error, would never be refreshed again.
+                if ((dealStatus["error"] as? JsonPrimitive)?.content == "unknown_deal") {
+                    previous?.let(store::removeRuntimeSample)
+                    return@forEach
+                }
                 val failed = !response.status.isSuccess() ||
                     dealStatus["pendingActions"]?.toString()?.contains("\"state\":\"FAILED\"") == true
                 val enriched = withPendingSince(dealStatus, previous, clock())
