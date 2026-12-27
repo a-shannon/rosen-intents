@@ -94,7 +94,7 @@ Amount statistics are committed source volume, minimum destination receive volum
 - `GET /v1/traces/{id}?redacted=true` requires the read token and removes message payloads and redacts observation errors.
 - Existing trace HTML, flow, and JSONL export routes remain available for current deployments.
 
-The monitor discovers traces by confirmed deal id, caches redacted flows, and refreshes them idempotently. Multiple traces for a deal retain separate ids and source collectors. Missing, incomplete, retrying, and erroring flows are diagnostics rather than canonical protocol outcomes.
+The monitor discovers traces by confirmed deal id, caches redacted flows, and refreshes them idempotently. Multiple traces for a deal retain separate ids and source collectors. A trace whose id is not 32-byte hex is skipped. Missing, incomplete, retrying, and erroring flows are diagnostics rather than canonical protocol outcomes.
 
 ## Issues
 
