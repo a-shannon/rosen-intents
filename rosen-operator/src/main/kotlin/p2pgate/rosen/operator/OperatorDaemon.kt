@@ -82,11 +82,20 @@ class OperatorDaemon(
     private suspend fun reconcileBroadcasts(reorged: Boolean) {
         store.listActions(1000, 0).filter { it.state == OutboxState.BROADCAST }.forEach { action ->
             val id = action.broadcastId ?: return@forEach
-            val confirmed = runCatching { node.transactionById(id) != null }.getOrDefault(false)
+            // The outputs have at least the height stateVersion, so no earlier block can contain the transaction.
+            val confirmed = store.journalAfter(action.stateVersion - 1).any { it.id == id }
             if (confirmed) outbox.markConfirmed(action.id)
-            else if (reorged) outbox.markReorged(action.id)
+            else if (isLost(id)) {
+                if (reorged) outbox.markReorged(action.id)
+                else outbox.markFailed(action.id, "transaction is neither in a block nor in the mempool")
+            }
         }
     }
+
+    /** A transaction also leaves the mempool with its block. The last block is read after that, to wait until it is synchronized. */
+    private suspend fun isLost(transactionId: String): Boolean = runCatching {
+        node.unconfirmedTransactionById(transactionId) == null && node.bestFullHeaderId() == store.cursorHeaderId()
+    }.getOrDefault(false)
 
     private suspend fun automateDisputes() {
         automateVotes()
@@ -102,8 +111,9 @@ class OperatorDaemon(
             if (dispute.byteLists(7)[0].toHex() != config.poolId || runtime.chainHeight > dispute.longs(6)[1]) return@forEach
             if (dispute.byteLists(8)[config.operatorIndex].isNotEmpty()) return@forEach
             val digest = watch.eventDigest?.hexToBytes() ?: return@forEach
-            val transaction = transactions.vote(watch.dealId, digest, runtime.chainHeight)
-            executeAutomatic(OperatorActionType.VOTE, transaction, "auto:vote:${dispute.id}:${digest.toHex()}")
+            executeAutomatic(OperatorActionType.VOTE, "auto:vote:${dispute.id}:${digest.toHex()}") {
+                transactions.vote(watch.dealId, digest, runtime.chainHeight)
+            }
         }
     }
 
@@ -117,16 +127,20 @@ class OperatorDaemon(
             val expired = runtime.chainHeight > dispute.longs(6)[1]
             if (winning == null && !expired) return@forEach
             val dealId = dispute.byteLists(7)[1].toHex()
-            val transaction = transactions.finalizeDispute(dealId, winning, runtime.chainHeight)
-            executeAutomatic(OperatorActionType.FINALIZE_DISPUTE, transaction, "auto:finalize:${dispute.id}:${winning?.toHex()}")
+            executeAutomatic(OperatorActionType.FINALIZE_DISPUTE, "auto:finalize:${dispute.id}:${winning?.toHex()}") {
+                transactions.finalizeDispute(dealId, winning, runtime.chainHeight)
+            }
         }
     }
 
-    private suspend fun executeAutomatic(type: OperatorActionType, transaction: ChainTransaction, key: String) {
-        val action = outbox.prepare(type, transaction, runtime.chainHeight, key)
-        if (action.state == OutboxState.PREPARED) outbox.approve(action.id, action.requestHash, runtime.chainHeight)
-        val current = store.findAction(action.id) ?: action
-        if (current.state == OutboxState.APPROVED) executor.execute(current)
+    /** Tries an action at most once per block and waits while another action uses one of its boxes. */
+    private suspend fun executeAutomatic(type: OperatorActionType, key: String, build: suspend () -> ChainTransaction) {
+        val blockKey = "$key:${runtime.chainHeight}"
+        if (outbox.find(type, blockKey) != null) return
+        val transaction = build()
+        if (store.conflictingActiveInputs(transaction.inputs.map { it.id }.toSet()).isNotEmpty()) return
+        val action = outbox.prepare(type, transaction, runtime.chainHeight, blockKey)
+        executor.execute(outbox.approve(action.id, action.requestHash, runtime.chainHeight))
     }
 
     private fun workerError(worker: String, error: Throwable) {

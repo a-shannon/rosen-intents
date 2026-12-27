@@ -30,6 +30,26 @@ class ActionOutboxTest {
     }
 
     @Test
+    fun `a failed broadcast can be retried while its inputs are free`() {
+        val store = InMemoryOperatorStore()
+        val outbox = ActionOutbox(store, 60) { 100 }
+        val action = outbox.prepare(OperatorActionType.VOTE, transaction, 10)
+        outbox.approve(action.id, action.requestHash, 10)
+        outbox.markSigned(action.id, "signed", "json", "vote-id")
+        outbox.markBroadcast(action.id, "vote-id")
+        outbox.markFailed(action.id, "lost")
+        assertEquals("json", outbox.signedJsonForRetry(action.id))
+        outbox.markFailed(action.id, "refused by the node")
+        assertEquals("refused by the node", store.findAction(action.id)?.error)
+
+        val other = outbox.prepare(OperatorActionType.OPEN_DISPUTE, transaction, 11)
+        assertFailsWith<IllegalArgumentException> { outbox.signedJsonForRetry(action.id) }
+        outbox.cancel(other.id, other.requestHash)
+        outbox.markBroadcast(action.id, "vote-id")
+        assertEquals(OutboxState.BROADCAST, store.findAction(action.id)?.state)
+    }
+
+    @Test
     fun `expiry cancellation and reorg are explicit`() {
         var now = 100L
         val store = InMemoryOperatorStore()
