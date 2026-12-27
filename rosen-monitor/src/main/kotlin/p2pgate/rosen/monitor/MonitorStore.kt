@@ -25,6 +25,7 @@ interface MonitorStore : ChainStore, AutoCloseable {
     fun reorgCount(): Long
     fun runtimeSamples(dealId: String? = null): List<RuntimeSample>
     fun recordRuntimeSample(sample: RuntimeSample)
+    fun removeRuntimeSample(sample: RuntimeSample)
     fun traces(dealId: String? = null): List<CachedTrace>
     fun putTrace(trace: CachedTrace)
     fun trace(source: String, traceId: String): CachedTrace?
@@ -204,6 +205,7 @@ class InMemoryMonitorStore(
     @Synchronized override fun reorgCount(): Long = reorgs
     @Synchronized override fun runtimeSamples(dealId: String?): List<RuntimeSample> = runtime.values.filter { dealId == null || it.objectId == dealId || it.dealId == dealId }
     @Synchronized override fun recordRuntimeSample(sample: RuntimeSample) { runtime["${sample.source}:${sample.kind}:${sample.objectId}"] = sample }
+    @Synchronized override fun removeRuntimeSample(sample: RuntimeSample) { runtime.remove("${sample.source}:${sample.kind}:${sample.objectId}") }
     @Synchronized override fun traces(dealId: String?): List<CachedTrace> = traceFlows.values.filter { dealId == null || it.summary.dealId == dealId }
     @Synchronized override fun putTrace(trace: CachedTrace) { traceFlows["${trace.source}:${trace.summary.traceId}"] = trace }
     @Synchronized override fun trace(source: String, traceId: String): CachedTrace? = traceFlows["$source:$traceId"]
