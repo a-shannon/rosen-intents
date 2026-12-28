@@ -174,7 +174,7 @@ class RosenIndexer(val manifest: DeploymentManifest) {
         val dealOut = tx.outputs.firstOrNull { it.scriptHash == manifest.dealScriptHash && it.bytes(4).contentEquals(terms.dealId) } ?: return false
         val dealErg = manifest.dealMinNanoErg + terms.maxDisputeNanoErg + manifest.settlementReserve
         val expectedRefs = listOf(terms.vaultId, terms.sourcePoolId, terms.destinationPoolId, attestationId.hexToBytes(), manifest.uiRecipientHash)
-        val expectedNumbers = listOf(terms.nonce, terms.payoutAmount, dealOut.creationHeight.toLong(), 0, 0, terms.maxDisputeNanoErg, 0)
+        val expectedNumbers = listOf(terms.nonce, terms.payoutAmount, tx.height.toLong(), 0, 0, terms.maxDisputeNanoErg, 0)
         val validVault = vaultOut.scriptHash == input.scriptHash && vaultOut.value == input.value - dealErg &&
             vaultOut.token(0) == input.token(0) && vaultOut.token(1).id == input.token(1).id &&
             vaultOut.token(1).amount == input.token(1).amount - terms.payoutAmount && vaultOut.token(2).id == input.token(2).id &&
