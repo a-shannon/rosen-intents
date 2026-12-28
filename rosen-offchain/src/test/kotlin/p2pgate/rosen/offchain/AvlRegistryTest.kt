@@ -14,7 +14,7 @@ class AvlRegistryTest {
     private val manifest = DeploymentManifest(
         deploymentId = ByteArray(32) { 4 },
         poolScriptHash = "pool", vaultScriptHash = "vault", dealScriptHash = "deal", disputeScriptHash = "dispute", permitScriptHash = "permit",
-        actionScripts = emptyMap(), admitOperatorActionNft = "admit", sourceReportActionNft = "report", openDisputeActionNft = "open",
+        actionScripts = mapOf("open" to "openScript"), admitOperatorActionNft = "admit", sourceReportActionNft = "report", openDisputeActionNft = "open",
         operatorRsnStake = 50_000, operatorErgStake = 500_000_000, rsnTokenId = "ee".repeat(32),
         emptyTree = SigmaBridge.avlDigest(SigmaBridge.avlEmptyInsertOnly(40, 32).tree()),
         dealMinNanoErg = 1_000_000, disputeMinNanoErg = 1_000_000, settlementReserve = 5_000_000,
@@ -298,7 +298,8 @@ class AvlRegistryTest {
         val next = tracker.copy(registers = tracker.registers + (5 to TreeValue(digest)))
         val action = RosenBox("action", "openScript", 1_000_000, 1, listOf(RosenToken("open", 1)), emptyMap())
         val transaction = ChainTransaction(
-            "open-${deal.id}", 2, listOf(deal, deal, action, tracker), emptyList(), listOf(next), context = mapOf(0 to mapOf(4 to byteArrayOf(0))),
+            "open-${deal.id}", 2, listOf(deal, deal, action, tracker), emptyList(), listOf(next),
+            context = mapOf(0 to mapOf(4 to byteArrayOf(0), 12 to byteArrayOf(0))),
         )
         tracker = next
         return transaction.also(journal::add)
