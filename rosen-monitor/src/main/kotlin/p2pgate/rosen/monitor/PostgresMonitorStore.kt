@@ -323,6 +323,13 @@ class PostgresMonitorStore(
         Unit
     }
 
+    override fun removeRuntimeSample(sample: RuntimeSample) = transaction {
+        connection.prepareStatement("DELETE FROM monitor_runtime WHERE deployment_id=? AND source=? AND kind=? AND object_id=?").use {
+            it.setString(1, deploymentId); it.setString(2, sample.source); it.setString(3, sample.kind); it.setString(4, sample.objectId); it.executeUpdate()
+        }
+        Unit
+    }
+
     override fun traces(dealId: String?): List<CachedTrace> = if (dealId == null) {
         queryPayloads("SELECT payload FROM monitor_traces WHERE deployment_id=?") { json.decodeFromString(CachedTrace.serializer(), it.getString(1)) }
     } else {

@@ -4,6 +4,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -21,6 +22,83 @@ import p2pgate.rosen.trace.TraceSearchPage
 import p2pgate.rosen.trace.TraceSummary
 
 class RuntimeCollectorsTest {
+    @Test
+    fun `rejected read token is not a healthy service`() = runTest {
+        val fixture = MonitorFixture()
+        fixture.bootstrap()
+        fixture.commit()
+        val client = HttpClient(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/health/ready" -> respond("""{"ready":true,"reasons":[]}""")
+                else -> respond("""{"error":"unauthorized"}""", HttpStatusCode.Unauthorized)
+            }
+        })
+        val service = ResolvedMonitorEndpoint(MonitorEndpointConfig("service", "http://service", "SERVICE_TOKEN"), "wrong-token")
+        RuntimeCollectors(fixture.store, listOf(service), emptyList(), client, 1_000) { 1_000_000L }.poll()
+        assertEquals(listOf("service-status" to false), fixture.store.runtimeSamples().map { it.kind to it.healthy })
+        client.close()
+    }
+
+    @Test
+    fun `deal errors stay on the deal and unknown deals have no sample`() = runTest {
+        val fixture = MonitorFixture()
+        fixture.bootstrap()
+        fixture.commit()
+        listOf("f1", "f2", "f3").forEachIndexed { index, id ->
+            fixture.addVault(id.repeat(32), 22 + 2 * index)
+            fixture.commit(height = 23 + 2 * index, sourceVaultId = id.repeat(32))
+        }
+        val (otherService, failing, behindProxy, healthy) = fixture.store.allDeals().map { it.dealId }
+        val client = HttpClient(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/health/ready" -> respond("""{"ready":false,"reasons":["chain_sync_lag"]}""", HttpStatusCode.ServiceUnavailable)
+                "/v1/service/status" -> respond("""{"databaseUp":true}""")
+                "/v1/service/deals/$otherService" -> respond("""{"error":"unknown_deal"}""", HttpStatusCode.BadRequest)
+                "/v1/service/deals/$failing" -> respond("""{"error":"internal_error"}""", HttpStatusCode.InternalServerError)
+                "/v1/service/deals/$behindProxy" -> respond("<html>Bad Gateway</html>", HttpStatusCode.BadGateway)
+                "/v1/service/deals/$healthy" -> respond("""{"pendingActions":[]}""")
+                else -> error("unexpected ${request.url}")
+            }
+        })
+        val service = ResolvedMonitorEndpoint(MonitorEndpointConfig("service", "http://service", "SERVICE_TOKEN"), "read-token")
+        RuntimeCollectors(fixture.store, listOf(service), emptyList(), client, 1_000) { 1_000_000L }.poll()
+        val samples = fixture.store.runtimeSamples()
+        assertTrue(samples.single { it.kind == "service-status" }.payload.contains("chain_sync_lag"))
+        assertEquals(
+            mapOf(failing to false, behindProxy to false, healthy to true),
+            samples.filter { it.kind == "service-deal" }.associate { it.objectId to it.healthy },
+        )
+        client.close()
+    }
+
+    @Test
+    fun `earlier error of a deal ends when the service does not know the deal`() = runTest {
+        val fixture = MonitorFixture()
+        fixture.bootstrap()
+        fixture.commit()
+        var now = 1_000_000L
+        var dealAnswer = HttpStatusCode.InternalServerError to "internal_error"
+        val client = HttpClient(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/health/ready" -> respond("""{"ready":true,"reasons":[]}""")
+                "/v1/service/status" -> respond("""{"databaseUp":true}""")
+                else -> respond("""{"error":"${dealAnswer.second}"}""", dealAnswer.first)
+            }
+        })
+        val service = ResolvedMonitorEndpoint(MonitorEndpointConfig("service", "http://service", "SERVICE_TOKEN"), "read-token")
+        val collectors = RuntimeCollectors(fixture.store, listOf(service), emptyList(), client, 1_000) { now }
+        fun activeIssues() = fixture.store.allIssues().filter { it.key.startsWith("runtime:") && it.active }.map { it.rule }
+        collectors.poll()
+        assertEquals(listOf("RUNTIME_UNHEALTHY"), activeIssues())
+
+        dealAnswer = HttpStatusCode.BadRequest to "unknown_deal"
+        now += 2_000
+        collectors.poll()
+        assertEquals(emptyList(), activeIssues())
+        assertEquals(listOf("service-status"), fixture.store.runtimeSamples().map { it.kind })
+        client.close()
+    }
+
     @Test
     fun `runtime collectors retain pending action age and flag it stuck`() = runTest {
         val fixture = MonitorFixture()
