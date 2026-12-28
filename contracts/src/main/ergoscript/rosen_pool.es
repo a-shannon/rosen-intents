@@ -21,7 +21,8 @@
 //     tracker at INPUTS(0). CreateDispute and CloseDispute bind it at INPUTS(3),
 //     alongside their deal/dispute inputs. For CloseDispute, INPUTS(4) is the
 //     finalized dispute and pool var 1 selects the recreated tracker. The core
-//     checks the action output except for DissolvePool, whose action is destroyed.
+//     checks the action output except for DissolvePool, whose action script
+//     permits only burning its NFT or an exact action successor.
 //   Context var 0: Byte actionCode*10 + actionOutputIndex (zero when destroyed).
 //     The core uses the action code and output index; action-specific scripts
 //     interpret their own variables.

@@ -367,8 +367,8 @@ Conditions: the dispute contract validates that the dispute's pool id, dispute-t
 The predeployment checks for this transition are in `specs/pool-close-dispute-predeployment.md`.
 
 **DissolvePool — FORMED → DISSOLVED.**
-Data-inputs: none. Inputs: tracker at `INPUTS(0)`, fee/change input at `INPUTS(1)`, dissolve action at `INPUTS(2)`, and all eight permits in operator-index order at `INPUTS(3..10)`; exactly 11 inputs. Outputs: eight owner P2PK refunds at positions `0..7` and tokenless tracker residual at position 8, followed by optional fee/change outputs. The dissolve action is spent without required recreation.
-Conditions: five sorted distinct operator indices sign `"RPD1" || poolNftId || trackerBoxId` with the tracker keys. Every refund returns its permit's exact ERG and `operatorRsnStake` RSN to the permit owner's registered key. Tracker ERG goes to R7 without tokens. Pool NFT, operator tokens, and remaining tracker dispute tokens are burned and forbidden in every output. The action NFT/script/value/tokens are preserved. Pool action code is 3; var 0 is `39`, var 1 the five indices, and var 2 the signatures.
+Data-inputs: none. Inputs: tracker at `INPUTS(0)`, fee/change input at `INPUTS(1)`, dissolve action at `INPUTS(2)`, and all eight permits in operator-index order at `INPUTS(3..10)`; exactly 11 inputs. Outputs: eight owner P2PK refunds at positions `0..7` and tokenless tracker residual at position 8, followed by an optional exact action successor and fee/change outputs. The reference factory burns the dissolve action NFT.
+Conditions: five sorted distinct operator indices sign `"RPD1" || poolNftId || trackerBoxId` with the tracker keys. Every refund returns its permit's exact ERG and `operatorRsnStake` RSN to the permit owner's registered key. Tracker ERG goes to R7 without tokens. Pool NFT, operator tokens, and remaining tracker dispute tokens are burned and forbidden in every output. If the dissolve action NFT remains in an output, exactly one output must preserve its script and complete token collection with at least its input ERG. Otherwise the action NFT is burned. Pool action code is 3; var 0 is `30`, var 1 the five indices, and var 2 the signatures.
 
 Dissolution does not require a global proof that all disputes or deals are settled. Once permits are destroyed, remaining disputes cannot receive new votes; existing finalization rules and the delayed dispute Burn path still apply.
 
@@ -470,7 +470,7 @@ Direct payment reports use tracker data-inputs. Dispute reports are spending inp
 3. They discover exact CreateVault transactions whose attestation pools are already tracked FORMED pools, then follow recognized vault transitions.
 4. Services advertise only tracked vaults, and UIs offer only tracked pools and vaults. Attestation operators stamp only terms whose vault and pools are tracked; payment operators watch, vote on, and report only tracked deals.
 5. Valid Commit transactions create tracked deals, and recognized dispute/report/merge actions update them. Unknown or malformed genesis outputs are ignored, and an unrecognized singleton spend ends that tracked lineage.
-6. A valid DissolvePool removes the active pool and all permits, retires the dissolve action, and records a terminal dissolved-pool id in snapshots. Reorg replay restores the pre-dissolution pool when the dissolution block is rolled back.
+6. A valid DissolvePool removes the active pool and all permits and records a terminal dissolved-pool id in snapshots. The reference factory burns the dissolve action NFT and the indexer retires it. Contract-valid exact recreation of the action NFT is not yet a tracked multi-pool lifecycle. Reorg replay restores the pre-dissolution pool when the dissolution block is rolled back.
 
 ### 9.2 Commitment and optimistic success
 
