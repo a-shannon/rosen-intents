@@ -17,11 +17,8 @@ class RosenNodeChainGateway(val node: RosenErgoNode) : ErgoChainGateway {
 
     override suspend fun blockAt(height: Int): ChainBlock {
         val headerId = node.headerIdAtHeight(height)
-        val block = node.blockTransactions(headerId)
-        val parentId = block["parentId"]?.jsonPrimitive?.content
-            ?: block["header"]?.jsonObject?.get("parentId")?.jsonPrimitive?.content
-            ?: error("block has no parent id")
-        val transactions = block.getValue("transactions").jsonArray.map { transaction ->
+        val parentId = node.headerById(headerId).getValue("parentId").jsonPrimitive.content
+        val transactions = node.blockTransactions(headerId).getValue("transactions").jsonArray.map { transaction ->
             val tx = transaction.jsonObject
             val id = tx.getValue("id").jsonPrimitive.content
             val outputs = tx.getValue("outputs").jsonArray.map { parseBox(it.jsonObject, id) }
@@ -36,7 +33,7 @@ class RosenNodeChainGateway(val node: RosenErgoNode) : ErgoChainGateway {
             val context = mutableMapOf<Int, Map<Int, ByteArray>>()
             val signatureLists = mutableMapOf<Int, Map<Int, List<ByteArray>>>()
             tx.getValue("inputs").jsonArray.forEachIndexed { index, input ->
-                val extension = input.jsonObject["extension"]?.jsonObject ?: return@forEachIndexed
+                val extension = input.jsonObject["spendingProof"]?.jsonObject?.get("extension")?.jsonObject ?: return@forEachIndexed
                 val scalars = mutableMapOf<Int, ByteArray>()
                 val lists = mutableMapOf<Int, List<ByteArray>>()
                 extension.forEach { (key, encoded) ->
