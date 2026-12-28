@@ -492,12 +492,14 @@ class RosenIndexer(val manifest: DeploymentManifest) {
             box.bytes(8).toHex() == manifest.rsnTokenId && box.byteLists(9) sameBytes listOf(box.token(2).id.hexToBytes(), box.token(1).id.hexToBytes())
     }.getOrDefault(false)
 
-    private fun validVaultGenesis(box: RosenBox): Boolean {
+    /** Anyone can send a box to the vault address, so tokens and registers may be missing or have another type. */
+    private fun validVaultGenesis(box: RosenBox): Boolean = runCatching {
         if (box.scriptHash != manifest.vaultScriptHash || box.value < manifest.vaultMinNanoErg) return false
         if (box.token(0).amount != 1L || box.token(1).amount <= 0 || box.token(2).amount <= 1) return false
+        if (box.registers[4] !is GroupValue || box.registers[7] !is LongValue) return false
         if (!box.tree(5).contentEquals(manifest.vaultEmptyTree) || box.long(6) != -1L || box.longs(8) != listOf(0L, 0L)) return false
-        return pools[box.bytes(9).toHex()]?.formed == true
-    }
+        pools[box.bytes(9).toHex()]?.formed == true
+    }.getOrDefault(false)
 
     private fun applyDissolve(tx: ChainTransaction, action: RosenBox): Boolean = runCatching {
         if (tx.inputs.size != 11 || tx.outputs.size < 9) return false
