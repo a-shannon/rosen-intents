@@ -163,7 +163,7 @@ class RosenIndexer(val manifest: DeploymentManifest) {
         }
         val serviceSignature = tx.context[0]?.get(2) ?: return false
         if (tx.context[0]?.get(5) == null) return false
-        if (!RosenSchnorr.verify(input.group(4), RosenProtocol.serviceMessage(termsBytes), serviceSignature)) return false
+        if (!RosenSchnorr.verifyConfirmed(input.group(4), RosenProtocol.serviceMessage(termsBytes), serviceSignature)) return false
         val indices = tx.context[0]?.get(3) ?: return false
         val signatures = tx.signatureLists[0]?.get(4) ?: return false
         if (!validQuorum(indices, signatures, attestation.byteLists(4), RosenProtocol.preDealMessage(attestationId.hexToBytes(), terms.dealId))) return false
@@ -558,7 +558,7 @@ class RosenIndexer(val manifest: DeploymentManifest) {
         val indices = tx.context[0]?.get(1) ?: return false
         val signatures = tx.signatureLists[0]?.get(2) ?: return false
         val message = RosenProtocol.dissolveMessage(poolNftBytes, trackerIdBytes)
-        if (!validQuorum(indices, signatures, keys, message)) return false
+        if (signatures.any { it.size != 65 } || !validQuorum(indices, signatures, keys, message)) return false
 
         val burnedIds = setOf(poolNftId, operatorTokenId, disputeTokenId)
         if (tx.outputs.any { output -> output.tokens.any { it.id in burnedIds } }) return false
@@ -575,7 +575,7 @@ class RosenIndexer(val manifest: DeploymentManifest) {
     }.getOrDefault(false)
 
     private fun validQuorum(indices: ByteArray, signatures: List<ByteArray>, keys: List<ByteArray>, message: ByteArray): Boolean =
-        RosenSchnorr.verifyQuorum(indices, signatures, keys, message)
+        RosenSchnorr.verifyQuorum(indices, signatures, keys, message, RosenSchnorr::verifyConfirmed)
 
     private fun preserveAction(tx: ChainTransaction, action: RosenBox, outputIndex: Int): Boolean = tx.outputs.getOrNull(outputIndex)?.let {
         it.scriptHash == action.scriptHash && it.value >= action.value && it.tokens == action.tokens
