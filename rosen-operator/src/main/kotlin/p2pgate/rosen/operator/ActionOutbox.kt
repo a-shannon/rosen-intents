@@ -55,8 +55,8 @@ class ActionOutbox(
 
     fun markConfirmed(id: String): ActionRecord {
         val action = required(id)
-        require(action.state == OutboxState.BROADCAST) { "action has not been broadcast" }
-        return update(action.copy(state = OutboxState.CONFIRMED, updatedAt = clockSeconds()))
+        require(action.state == OutboxState.SIGNED || action.state == OutboxState.BROADCAST) { "action has not been signed" }
+        return update(action.copy(state = OutboxState.CONFIRMED, error = null, updatedAt = clockSeconds()))
     }
 
     fun markFailed(id: String, reason: String): ActionRecord {

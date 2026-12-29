@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import p2pgate.rosen.evidence.EvidenceWatch
 import p2pgate.rosen.evidence.EvidenceWatchStatus
 import p2pgate.rosen.evidence.InMemoryEvidenceWatchStore
@@ -131,8 +132,163 @@ class OperatorAutomationTest {
         assertEquals(emptyList(), operator.errors())
     }
 
+    @Test
+    fun `startup fails a lost signed vote before accepting new actions and lets the next block vote`() = runTest {
+        val operator = Operator(this, startImmediately = false)
+        operator.recordBlock(1000)
+        val stuck = operator.seedSignedVote(stateVersion = 1000, txId = "crashed-vote-1000")
+
+        operator.initialize()
+        assertEquals(OutboxState.FAILED, operator.actionState(stuck.id))
+        assertEquals(emptySet(), operator.conflictingInputs(stuck))
+        assertEquals("""{"id":"crashed-vote-1000"}""", operator.signedJsonForRetry(stuck.id))
+
+        operator.start()
+        operator.block(1001)
+        assertEquals(listOf(OperatorActionType.VOTE to OutboxState.BROADCAST, OperatorActionType.VOTE to OutboxState.FAILED), operator.actions())
+        assertEquals(emptyList(), operator.errors())
+    }
+
+    @Test
+    fun `startup promotes a signed vote in the mempool to broadcast without duplicating it`() = runTest {
+        val operator = Operator(this, startImmediately = false)
+        operator.recordBlock(1000)
+        val stuck = operator.seedSignedVote(stateVersion = 1000, txId = "mempool-vote-1000")
+        operator.mempool += "mempool-vote-1000"
+
+        operator.initialize()
+        assertEquals(OutboxState.BROADCAST, operator.actionState(stuck.id))
+        assertTrue(operator.conflictingInputs(stuck).isNotEmpty())
+
+        operator.start()
+        operator.block(1001)
+        assertEquals(listOf(OperatorActionType.VOTE to OutboxState.BROADCAST), operator.actions())
+
+        operator.mempool.clear()
+        operator.block(1002, transaction = stuck.transaction, votes = 1)
+        assertEquals(listOf(OperatorActionType.VOTE to OutboxState.CONFIRMED), operator.actions())
+        assertEquals(emptyList(), operator.errors())
+    }
+
+    @Test
+    fun `startup confirms a signed vote already in the synchronized chain`() = runTest {
+        val operator = Operator(this, startImmediately = false)
+        operator.recordBlock(1000)
+        val stuck = operator.seedSignedVote(stateVersion = 1000, txId = "confirmed-vote-1000")
+        operator.stageChainBlock(1001, transaction = stuck.transaction)
+
+        operator.initialize()
+        assertEquals(OutboxState.CONFIRMED, operator.actionState(stuck.id))
+        assertEquals(emptySet(), operator.conflictingInputs(stuck))
+
+        operator.start()
+        operator.block(1002, votes = 1)
+        assertEquals(listOf(OperatorActionType.VOTE to OutboxState.CONFIRMED), operator.actions())
+        assertEquals(emptyList(), operator.errors())
+    }
+
+    @Test
+    fun `startup keeps an inconclusive signed vote until the arriving block is synchronized`() = runTest {
+        val operator = Operator(this, startImmediately = false)
+        operator.recordBlock(1000)
+        val stuck = operator.seedSignedVote(stateVersion = 1000, txId = "arriving-vote-1000")
+        operator.arrivingBlock = "block-1001"
+
+        operator.initialize()
+        assertEquals(OutboxState.SIGNED, operator.actionState(stuck.id))
+        assertTrue(operator.conflictingInputs(stuck).isNotEmpty())
+
+        operator.start()
+        operator.block(1001, transaction = stuck.transaction, votes = 1)
+        assertEquals(listOf(OperatorActionType.VOTE to OutboxState.CONFIRMED), operator.actions())
+        assertEquals(emptyList(), operator.errors())
+    }
+
+    @Test
+    fun `startup keeps a signed vote while mempool lookup fails and recovers once the node responds`() = runTest {
+        val operator = Operator(this, startImmediately = false)
+        operator.recordBlock(1000)
+        val stuck = operator.seedSignedVote(stateVersion = 1000, txId = "unavailable-vote-1000")
+        operator.unavailable = "/transactions/unconfirmed"
+
+        operator.initialize()
+        assertEquals(OutboxState.SIGNED, operator.actionState(stuck.id))
+
+        operator.start()
+        operator.block(1001)
+        assertEquals(listOf(OperatorActionType.VOTE to OutboxState.SIGNED), operator.actions())
+
+        operator.unavailable = null
+        operator.block(1002)
+        assertEquals(listOf(OperatorActionType.VOTE to OutboxState.BROADCAST, OperatorActionType.VOTE to OutboxState.FAILED), operator.actions())
+        assertEquals(emptyList(), operator.errors())
+    }
+
+    @Test
+    fun `chain loop does not fail a new signed action created after startup`() = runTest {
+        val operator = Operator(this, startImmediately = false)
+        operator.recordBlock(1000)
+        operator.pauseAutomation()
+        operator.initialize()
+        operator.start()
+
+        val inFlight = operator.seedSignedAction(
+            type = OperatorActionType.OPEN_DISPUTE,
+            stateVersion = 1000,
+            txId = "in-flight-open-1000",
+            inputs = listOf("deal-box", "funding-in-flight"),
+        )
+        operator.block(1001)
+        operator.block(1002)
+        assertEquals(OutboxState.SIGNED, operator.actionState(inFlight.id))
+        assertEquals(emptyList(), operator.errors())
+    }
+
+    @Test
+    fun `startup reconciles a signed dissolution on a dissolved pool`() = runTest {
+        val operator = Operator(this, startImmediately = false)
+        operator.recordBlock(1000)
+        val dissolve = operator.seedSignedAction(
+            type = OperatorActionType.DISSOLVE_POOL,
+            stateVersion = 1000,
+            txId = "dissolve-1000",
+            inputs = listOf("pool-tracker", "funding-dissolve"),
+        )
+        operator.recordBlock(1001, transaction = dissolve.transaction, dissolved = true)
+
+        operator.initialize()
+        assertTrue(operator.isPoolDissolved())
+        assertEquals(OutboxState.CONFIRMED, operator.actionState(dissolve.id))
+        assertEquals(emptySet(), operator.conflictingInputs(dissolve))
+    }
+
+    @Test
+    fun `starting without initialize still recovers a pre-existing signed vote before automating`() = runTest {
+        val operator = Operator(this, startImmediately = false)
+        operator.recordBlock(1000)
+        val stuck = operator.seedSignedVote(stateVersion = 1000, txId = "start-only-vote-1000")
+
+        operator.start()
+        operator.block(1001)
+        assertEquals(OutboxState.FAILED, operator.actionState(stuck.id))
+        assertEquals(listOf(OperatorActionType.VOTE to OutboxState.BROADCAST, OperatorActionType.VOTE to OutboxState.FAILED), operator.actions())
+        assertEquals(emptyList(), operator.errors())
+    }
+
+    @Test
+    fun `startup reconciles a signed vote older than the newest 1000 rows`() = runTest {
+        val operator = Operator(this, startImmediately = false)
+        operator.recordBlock(1000)
+        val stuck = operator.seedSignedVote(stateVersion = 1000, txId = "paged-vote-1000")
+        operator.seedCancelledActions(count = 1005, stateVersion = 1000)
+
+        operator.initialize()
+        assertEquals(OutboxState.FAILED, operator.actionState(stuck.id))
+        assertEquals(emptySet(), operator.conflictingInputs(stuck))
+    }
+
     /** An operator with one dispute, voting deadline at height 1080. */
-    private class Operator(private val scope: TestScope) {
+    private class Operator(private val scope: TestScope, startImmediately: Boolean = true) {
         val mempool = mutableSetOf<String>()
         var refusals = 0
         /** Requests that start with this path fail. */
@@ -143,11 +299,14 @@ class OperatorAutomationTest {
         private val fork = mutableMapOf<Int, ChainBlock>()
         private val poolId = "01".repeat(32)
         private val dealId = "05".repeat(32)
+        private val operatorKey = ByteArray(33) { 7 }
         private val store = InMemoryOperatorStore()
         private val runtime = OperatorRuntimeState("04".repeat(32), poolId, 0, setOf(OperatorRole.ATTESTATION), readOnly = false, relaysRequired = 0)
         private val indexer = RosenIndexer(operatorTestManifest())
-        private val outbox = ActionOutbox(store, approvalExpirySeconds = 60)
+        private val outbox = ActionOutbox(store, approvalExpirySeconds = 60, clockSeconds = { ++clock })
+        private var clock = 1000L
         private var built = 0
+        private val daemon: OperatorDaemon
 
         private val transactions = object : ControlTransactionFactory {
             override suspend fun openDispute(dealId: String, reportKind: Int, stateVersion: Int) = error("not automatic")
@@ -175,7 +334,7 @@ class OperatorAutomationTest {
 
         init {
             val chain = object : ErgoChainGateway {
-                override suspend fun fullHeight() = fork.keys.maxOrNull() ?: store.cursorHeight()
+                override suspend fun fullHeight() = maxOf(fork.keys.maxOrNull() ?: -1, store.cursorHeight())
                 override suspend fun headerIdAt(height: Int) = fork[height]?.id ?: store.blockIdAt(height)!!
                 override suspend fun blockAt(height: Int) = fork.getValue(height)
             }
@@ -206,10 +365,64 @@ class OperatorAutomationTest {
                 emptyList(), gateway, PrivateNostrMessenger(gateway, BigInteger.ONE), BigInteger.ONE, store, runtime, indexer, null, null,
             )
             record(999, null, "dispute-1", 0)
-            OperatorDaemon(
+            daemon = OperatorDaemon(
                 OperatorConfig.fromEnv(OperatorConfigTest().requiredEnv() + ("ROSEN_ROLES" to "attestation")), indexer, store, runtime,
-                ChainSynchronizer(indexer, store, chain, 1, 100), node, nostr, watches, null, transactions, outbox, executor, ByteArray(33),
-            ).start(scope.backgroundScope)
+                ChainSynchronizer(indexer, store, chain, 1, 100), node, nostr, watches, null, transactions, outbox, executor, operatorKey,
+            )
+            if (startImmediately) daemon.start(scope.backgroundScope)
+        }
+
+        suspend fun initialize() {
+            lastBlock = null
+            daemon.initialize()
+        }
+
+        fun start() {
+            daemon.start(scope.backgroundScope)
+        }
+
+        fun pauseAutomation() = store.setAutomationPaused(true)
+        fun isPoolDissolved() = runtime.poolDissolved
+        fun actionState(id: String) = store.findAction(id)?.state
+        fun conflictingInputs(action: ActionRecord) = store.conflictingActiveInputs(action.transaction.inputs.map { it.id }.toSet())
+        fun signedJsonForRetry(id: String) = outbox.signedJsonForRetry(id)
+
+        fun seedSignedVote(stateVersion: Int, txId: String, disputeId: String = "dispute-1"): ActionRecord {
+            val base = operatorEmptyTransaction(stateVersion + 1, txId)
+            val tx = base.copy(inputs = listOf(disputeBox(disputeId, 0), base.inputs.single().copy(id = "permit"), base.inputs.single()))
+            val prepared = outbox.prepare(OperatorActionType.VOTE, tx, stateVersion, "auto:vote:$disputeId:${"09".repeat(32)}:$stateVersion")
+            outbox.approve(prepared.id, prepared.requestHash, stateVersion)
+            return outbox.markSigned(prepared.id, "00", """{"id":"$txId"}""", txId)
+        }
+
+        fun seedSignedAction(
+            type: OperatorActionType,
+            stateVersion: Int,
+            txId: String,
+            inputs: List<String>,
+            idempotencyKey: String? = null,
+        ): ActionRecord {
+            val base = operatorEmptyTransaction(stateVersion + 1, txId)
+            val tx = base.copy(inputs = inputs.map { base.inputs.single().copy(id = it) })
+            val prepared = outbox.prepare(type, tx, stateVersion, idempotencyKey)
+            outbox.approve(prepared.id, prepared.requestHash, stateVersion)
+            return outbox.markSigned(prepared.id, "00", """{"id":"$txId"}""", txId)
+        }
+
+        fun seedCancelledActions(count: Int, stateVersion: Int) {
+            repeat(count) { index ->
+                val tx = operatorEmptyTransaction(stateVersion + 1, "cancelled-$index")
+                val prepared = outbox.prepare(OperatorActionType.OPEN_DISPUTE, tx, stateVersion)
+                outbox.cancel(prepared.id, prepared.requestHash)
+            }
+        }
+
+        fun recordBlock(height: Int, transaction: ChainTransaction? = null, disputeId: String = "dispute-1", votes: Int = 0, dissolved: Boolean = false) {
+            record(height, transaction, disputeId, votes, dissolved)
+        }
+
+        fun stageChainBlock(height: Int, transaction: ChainTransaction? = null) {
+            fork[height] = ChainBlock("block-$height", "block-${height - 1}", height, listOfNotNull(transaction?.copy(height = height)))
         }
 
         /** Adds a block and lets the operator work until shortly before the next one. */
@@ -234,17 +447,31 @@ class OperatorAutomationTest {
         fun lastTransaction() = store.listActions(10, 0).maxBy { it.stateVersion }.transaction
         fun errors() = store.recentAudit(100).map { it.result }
 
-        private fun record(height: Int, transaction: ChainTransaction?, disputeId: String, votes: Int) {
-            val dispute = RosenBox(
-                disputeId, "dispute", 1_000_000, 900, listOf(RosenToken("02".repeat(32), 1)),
-                mapOf(
-                    6 to LongsValue(listOf(900, 1080, 0, 0, 0)), 7 to BytesListValue(listOf(poolId.hexToBytes(), dealId.hexToBytes())),
-                    8 to BytesListValue(List(8) { if (it < votes) ByteArray(32) { 9 } else ByteArray(0) }),
-                ),
+        private fun disputeBox(disputeId: String, votes: Int) = RosenBox(
+            disputeId, "dispute", 1_000_000, 900, listOf(RosenToken("02".repeat(32), 1)),
+            mapOf(
+                6 to LongsValue(listOf(900, 1080, 0, 0, 0)), 7 to BytesListValue(listOf(poolId.hexToBytes(), dealId.hexToBytes())),
+                8 to BytesListValue(List(8) { if (it < votes) ByteArray(32) { 9 } else ByteArray(0) }),
+            ),
+        )
+
+        private fun record(height: Int, transaction: ChainTransaction?, disputeId: String, votes: Int, dissolved: Boolean = false) {
+            val pool = RosenBox(
+                "pool-tracker", "pool", 1_000_000, 900, listOf(RosenToken(poolId, 1)),
+                mapOf(4 to BytesListValue(List(8) { operatorKey }), 6 to LongsValue(listOf(8L))),
             )
+            val dispute = disputeBox(disputeId, votes)
             store.recordBlock(
                 ChainBlock("block-$height", "block-${height - 1}", height, listOfNotNull(transaction)),
-                RosenIndexerSnapshot(emptyMap(), emptyMap(), emptyMap(), mapOf(dispute.id to TrackedDispute(dispute)), emptyMap(), height),
+                RosenIndexerSnapshot(
+                    pools = if (dissolved) emptyMap() else mapOf(poolId to TrackedPool(pool)),
+                    vaults = emptyMap(),
+                    deals = emptyMap(),
+                    disputes = mapOf(dispute.id to TrackedDispute(dispute)),
+                    actions = emptyMap(),
+                    lastHeight = height,
+                    dissolvedPools = if (dissolved) setOf(poolId) else emptySet(),
+                ),
             )
         }
     }

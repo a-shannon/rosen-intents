@@ -66,5 +66,15 @@ class ActionOutboxTest {
         outbox.markBroadcast(broadcast.id, "vote-id")
         outbox.markReorged(broadcast.id)
         assertEquals(OutboxState.REORGED, store.findAction(broadcast.id)?.state)
+
+        val signed = outbox.prepare(OperatorActionType.VOTE, transaction, 11)
+        assertFailsWith<IllegalArgumentException> { outbox.markConfirmed(signed.id) }
+        outbox.approve(signed.id, signed.requestHash, 11)
+        assertFailsWith<IllegalArgumentException> { outbox.markConfirmed(signed.id) }
+        outbox.markSigned(signed.id, "signed", "json", "signed-vote-id")
+        outbox.markConfirmed(signed.id)
+        assertEquals(OutboxState.CONFIRMED, store.findAction(signed.id)?.state)
+        assertEquals(emptySet(), store.conflictingActiveInputs(setOf(input.id)))
+        assertFailsWith<IllegalArgumentException> { outbox.markBroadcast(signed.id, "signed-vote-id") }
     }
 }
