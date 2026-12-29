@@ -66,6 +66,8 @@ Unauthenticated process endpoints:
 - `GET /health/ready`
 - `GET /metrics`
 
+Readiness fails when the last chain synchronization of a deployment did not succeed, for example because the Ergo node is unreachable, or when the monitor is more than two blocks behind the node.
+
 Detailed JSON endpoints require `Authorization: Bearer $MONITOR_READ_TOKEN`:
 
 - `GET /v1/monitor/overview?deploymentId=...`
