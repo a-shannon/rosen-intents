@@ -143,6 +143,27 @@ class RosenIndexerTest {
     }
 
     @Test
+    fun `ignores stray boxes at the vault address`() {
+        val indexer = RosenIndexer(manifest)
+        indexer.apply(ChainTransaction("genesis", 1, listOf(funding()), emptyList(), listOf(poolGenesis())))
+        indexer.registerActionGenesis(actionBox("admit", "admitScript", "admit0"), "admit")
+        repeat(8) { index -> indexer.apply(admitTransaction(indexer, index)) }
+        val vault = vaultGenesis()
+        val others = listOf(
+            vault.copy(id = "payment", tokens = emptyList(), registers = emptyMap()),
+            vault.copy(id = "twoTokens", tokens = vault.tokens.take(2)),
+            vault.copy(id = "noRegisters", registers = emptyMap()),
+            vault.copy(id = "ownerAsBytes", registers = vault.registers + (4 to BytesValue(RosenSchnorr.publicKey(owner)))),
+            vault.copy(id = "announcementAsList", registers = vault.registers + (7 to LongsValue(listOf(0)))),
+        )
+
+        others.forEach { assertFalse(indexer.apply(ChainTransaction(it.id, 20, listOf(funding()), emptyList(), listOf(it))), it.id) }
+        assertTrue(indexer.vaults.isEmpty())
+        assertTrue(indexer.apply(ChainTransaction("vaultGenesis", 20, listOf(funding()), emptyList(), others + vault)))
+        assertEquals(vault, indexer.vaults.getValue(vaultId).box)
+    }
+
+    @Test
     fun `rejects directly formed pool and ends unrecognized vault lineage`() {
         val malformed = poolGenesis().copy(registers = poolGenesis().registers + (6 to LongsValue(listOf(8, 5, 180, 50_000, 500_000_000))))
         val indexer = RosenIndexer(manifest)
