@@ -20,7 +20,7 @@ object MonitorHtml {
         }
         val issueRows = overviews.flatMap { application.store(it.deploymentId).allIssues() }.filter { it.active }.sortedWith(compareByDescending<MonitorIssue> { it.severity.ordinal }.thenBy { it.lastHeight }).joinToString("") {
             val target = it.dealId?.let { dealId -> "/deals/${it.deploymentId.url()}/${dealId.url()}" } ?: "/issues"
-            "<tr><td>${it.severity}</td><td>${it.rule.link(target)}</td><td>${it.objectId}</td><td>${it.evidence.html()}</td><td>${(it.recommendedAction ?: "").html()}</td></tr>"
+            "<tr><td>${it.severity}</td><td>${it.rule.link(target)}</td><td>${it.objectId.html()}</td><td>${it.evidence.html()}</td><td>${(it.recommendedAction ?: "").html()}</td></tr>"
         }
         val stateOptions = buildString {
             append("<option value=''>all</option>")
@@ -92,14 +92,14 @@ object MonitorHtml {
         val sequence = messages.joinToString("\n") { "${it.message.sourceActor.html()} → ${it.message.destinationActor.html()}: ${it.message.messageType.html()} [${it.message.transport}]" }
         val rows = messages.flatMap { message ->
             message.observations.map { observation ->
-                "<tr><td>${observation.recordedAt}</td><td>${message.message.messageType.html()}</td><td>${observation.actor.html()}</td><td>${observation.phase}</td><td>${observation.status.html()}</td><td>${observation.retry}</td><td>${(observation.error ?: "").html()}</td><td>${observation.recordedAt - message.message.sentAt}</td><td>${message.message.payloadHash}</td></tr>"
+                "<tr><td>${observation.recordedAt}</td><td>${message.message.messageType.html()}</td><td>${observation.actor.html()}</td><td>${observation.phase}</td><td>${observation.status.html()}</td><td>${observation.retry}</td><td>${(observation.error ?: "").html()}</td><td>${observation.recordedAt - message.message.sentAt}</td><td>${message.message.payloadHash.html()}</td></tr>"
             }
         }.joinToString("")
         val quorum = messages.filter { it.message.messageType.contains("Stamp", true) || it.message.messageType.contains("Payment", true) }
             .joinToString("") { "<li>${it.message.messageType.html()}: ${it.observations.lastOrNull()?.status?.html() ?: "missing"}</li>" }
         return page(
             "Trace ${cached.summary.traceId}",
-            "<h1>Trace ${cached.summary.traceId}</h1><nav><a href='/'>Overview</a> · <a href='/issues'>Issues</a> · <a href='/traces'>Traces</a></nav><p><a href='/deals/${deploymentId.url()}/${cached.summary.dealId?.url()}'>Deal</a> · source ${cached.source.html()} · refreshed ${cached.refreshedAt}</p>" +
+            "<h1>Trace ${cached.summary.traceId.html()}</h1><nav><a href='/'>Overview</a> · <a href='/issues'>Issues</a> · <a href='/traces'>Traces</a></nav><p><a href='/deals/${deploymentId.url()}/${cached.summary.dealId?.url()}'>Deal</a> · source ${cached.source.html()} · refreshed ${cached.refreshedAt}</p>" +
                 "<p>${cached.summary.messageCount} messages, ${cached.summary.observationCount} observations, ${cached.summary.errorCount} errors, ${cached.summary.retryCount} retries, complete=${cached.summary.complete}</p>" +
                 "<h2>Actor flow graph</h2><pre>$sequence</pre><h2>Quorum message progress</h2><ul>$quorum</ul>" +
                 "<h2>Phase timeline and latency</h2><table><tr><th>Time</th><th>Message</th><th>Actor</th><th>Phase</th><th>Status</th><th>Retry</th><th>Error</th><th>Duration</th><th>Payload hash</th></tr>$rows</table>",
@@ -111,7 +111,7 @@ object MonitorHtml {
 body{font:14px system-ui,sans-serif;max-width:1500px;margin:2rem auto;padding:0 1rem;background:#000;color:#00ff66}table{border-collapse:collapse;width:100%;margin-bottom:1.5rem}td,th{border:1px solid #004d26;padding:.35rem;text-align:left;vertical-align:top}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#001a0d;color:inherit;padding:1rem}dd{margin-bottom:.4rem;overflow-wrap:anywhere}dt{font-weight:bold}a{color:#66ff99}input,select{padding:.3rem;background:#000;color:#00ff66;border:1px solid #00ff66}button{padding:.3rem;background:#001a0d;color:#00ff66;border:1px solid #00ff66}
 </style></head><body>$body</body></html>"""
 
-    private fun String.html(): String = replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+    private fun String.html(): String = replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
     private fun String.url(): String = URLEncoder.encode(this, Charsets.UTF_8)
     private fun String.link(path: String): String = "<a href='$path'>${html()}</a>"
 }
