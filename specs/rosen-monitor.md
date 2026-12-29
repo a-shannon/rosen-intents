@@ -84,7 +84,7 @@ Detailed JSON endpoints require `Authorization: Bearer $MONITOR_READ_TOKEN`:
 
 Deal states are `ACTIVE`, `USER_PAID`, `SETTLED`, `REFUNDED`, and `PAID_OUT`. Responses include redacted terms, state transitions, disputes, issues, runtime samples, and trace summaries where available. Lists are bounded and deal pages use numeric cursor tokens.
 
-The dashboard at `/` provides deployment overviews, active/past deals and filters, service and asset statistics, disputes, and issues. The `/traces` tab lists cached traces across deployments with deal and source links. Deal pages combine canonical and off-chain timelines. Trace pages show actor flow graphs, phase timelines, message status, retries/errors, quorum-message progress, payload hashes, and latency. Dashboard URLs are `/deals/{deploymentId}/{dealId}` and `/traces/{deploymentId}/{traceId}`.
+The dashboard at `/` provides deployment overviews, active/past deals and filters, service and asset statistics, disputes, and issues. The `/traces` tab lists cached traces across deployments with deal and source links. Deal pages combine canonical and off-chain timelines. Trace pages show actor flow graphs, phase timelines, message status, retries/errors, quorum-message progress, payload hashes, and latency. Dashboard URLs are `/?deployment={deploymentId}`, `/deals/{deploymentId}/{dealId}`, and `/traces/{deploymentId}/{traceId}`.
 
 Amount statistics are committed source volume, minimum destination receive volume, and collateral reserved/released. Ergo confirmations do not reveal actual foreign-chain paid amounts, so the monitor does not label minimum receive totals as actual destination volume. Aggregate amounts use decimal strings.
 
