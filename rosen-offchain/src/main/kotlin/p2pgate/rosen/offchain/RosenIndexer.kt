@@ -202,7 +202,10 @@ class RosenIndexer(val manifest: DeploymentManifest) {
         val signatures = tx.signatureLists[0]?.get(5) ?: return false
         val poolId = input.byteLists(6)[1].toHex()
         val tracker = tx.dataInputs.firstOrNull { pools[it.token(0).id]?.formed == true && it.token(0).id == poolId } ?: return false
-        if (!ReportHeightPolicy.acceptableForContract(height, output.creationHeight.toLong(), input.longs(7)[2], manifest.timing.reportMaxAge) ||
+        // The contract bounds the report height against the chain height, not against the deal output's
+        // creation height, which a box may legally set below the block height. Use the transaction height,
+        // matching applyServiceMerge, so a contract-valid report is not dropped as the spent deal.
+        if (!ReportHeightPolicy.acceptableForContract(height, tx.height.toLong(), input.longs(7)[2], manifest.timing.reportMaxAge) ||
             !validQuorum(indices, signatures, tracker.byteLists(4), RosenProtocol.paymentMessage(poolId.hexToBytes(), input.bytes(4), 0, digest, height)) ||
             !preserveAction(tx, action, 1)
         ) return false

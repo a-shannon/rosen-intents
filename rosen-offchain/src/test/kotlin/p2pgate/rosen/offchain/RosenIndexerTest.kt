@@ -161,6 +161,32 @@ class RosenIndexerTest {
         assertNull(indexer.vaults[vaultId])
     }
 
+    @Test
+    fun `indexes a source report whose deal output keeps an earlier creation height`() {
+        val indexer = RosenIndexer(manifest)
+        indexer.apply(ChainTransaction("genesis", 1, listOf(funding()), emptyList(), listOf(poolGenesis())))
+        indexer.registerActionGenesis(actionBox("admit", "admitScript", "admit0"), "admit")
+        indexer.registerActionGenesis(actionBox("report", "reportScript", "report0"), "report")
+        repeat(8) { index -> indexer.apply(admitTransaction(indexer, index)) }
+        indexer.apply(ChainTransaction("vaultGenesis", 20, listOf(funding()), emptyList(), listOf(vaultGenesis())))
+        indexer.apply(commitTransaction(indexer))
+        val deal = indexer.deals.values.single().box
+
+        // The source_report contract bounds the report height against the chain height, not against the
+        // deal output's creation height. An operator may carry the deal's original creation height onto
+        // the report output, which is a legal box in a block at the report height. The indexer must index
+        // such a report instead of failing to recognize it and dropping the live deal as a spent input.
+        val report = reportTransaction(indexer, deal)
+        val mutated = report.copy(
+            outputs = report.outputs.map {
+                if (it.scriptHash == manifest.dealScriptHash) it.copy(creationHeight = deal.creationHeight) else it
+            },
+        )
+
+        assertTrue(indexer.apply(mutated))
+        assertEquals(1, indexer.deals.values.single().box.longs(7)[3])
+    }
+
     private fun poolGenesis(): RosenBox = RosenBox(
         "pool0", "pool", 2_000_000, 1,
         listOf(RosenToken(poolId, 1), RosenToken("ab".repeat(32), 100_000_000), RosenToken("cd".repeat(32), 8)),
