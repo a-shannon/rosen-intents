@@ -27,16 +27,21 @@ class TraceCollectors(
     suspend fun poll() {
         endpoints.forEach { endpoint ->
             try {
-                store.allDeals().forEach { deal -> collectDeal(endpoint, deal) }
+                val deals = store.allDeals()
+                deals.forEach { deal -> collectDeal(endpoint, deal) }
+                // Without deals no request was made, so nothing is known about the endpoint.
+                if (deals.isNotEmpty()) recordCollector(endpoint, true, JsonObject(emptyMap()))
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Throwable) {
-                store.recordRuntimeSample(RuntimeSample(store.deploymentId, endpoint.config.name, store.deploymentId, "trace-collector", clock(), false,
-                    JsonObject(mapOf("error" to JsonPrimitive("unavailable"))).toString()))
+                recordCollector(endpoint, false, JsonObject(mapOf("error" to JsonPrimitive("unavailable"))))
             }
         }
         store.replaceRuntimeIssues(RuntimeIssueRules.evaluate(store.runtimeSamples(), store.deploymentId, store.cursorHeight().toLong(), clock(), staleAfterMs), store.cursorHeight().toLong(), clock())
     }
+
+    private fun recordCollector(endpoint: ResolvedMonitorEndpoint, healthy: Boolean, payload: JsonObject) =
+        store.recordRuntimeSample(RuntimeSample(store.deploymentId, endpoint.config.name, store.deploymentId, "trace-collector", clock(), healthy, payload.toString()))
 
     private suspend fun collectDeal(endpoint: ResolvedMonitorEndpoint, deal: MonitoredDeal) {
         val summaries = mutableListOf<TraceSummary>()
@@ -46,7 +51,7 @@ class TraceCollectors(
             val path = StringBuilder("/v1/traces?dealId=${deal.dealId}&deploymentId=${deal.deploymentId}&limit=100")
             cursor?.let { path.append("&cursor=$it") }
             val page = get(endpoint, path.toString(), TraceSearchPage.serializer(), json)
-            summaries += page.items
+            summaries += page.items.filter { traceIdFormat.matches(it.traceId) }
             cursor = page.nextCursor
             pages++
         } while (cursor != null && pages < 100)
@@ -81,5 +86,10 @@ class TraceCollectors(
         }
         if (!response.status.isSuccess()) error("trace request failed")
         return json.decodeFromString(serializer, response.bodyAsText())
+    }
+
+    private companion object {
+        /** 32-byte hex. A Nostr event can carry any other `trace` tag, and the id becomes part of a request path. */
+        val traceIdFormat = Regex("[0-9a-fA-F]{64}")
     }
 }
