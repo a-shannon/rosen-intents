@@ -162,4 +162,25 @@ class RuntimeCollectorsTest {
         assertTrue(fixture.store.allIssues().any { it.rule == "TRACE_FLOW_DIAGNOSTIC" && it.active && it.dealId == deal.dealId })
         client.close()
     }
+
+    @Test
+    fun `trace collector issue resolves when the endpoint is back`() = runTest {
+        val fixture = MonitorFixture()
+        fixture.bootstrap()
+        var status = HttpStatusCode.ServiceUnavailable
+        val client = HttpClient(MockEngine { respond("""{"items":[]}""", status) })
+        val endpoint = ResolvedMonitorEndpoint(MonitorEndpointConfig("trace", "http://trace", "TRACE_TOKEN"), "read-token")
+        val collectors = TraceCollectors(fixture.store, listOf(endpoint), client, 1_000, 300) { 1_000L }
+        collectors.poll()
+        assertTrue(fixture.store.runtimeSamples().isEmpty())
+
+        fixture.commit()
+        collectors.poll()
+        assertTrue(fixture.store.allIssues().single { it.rule == "RUNTIME_UNHEALTHY" }.active)
+        status = HttpStatusCode.OK
+        collectors.poll()
+        assertFalse(fixture.store.allIssues().single { it.rule == "RUNTIME_UNHEALTHY" }.active)
+        assertEquals(true, fixture.store.overview().runtimeHealthy)
+        client.close()
+    }
 }
