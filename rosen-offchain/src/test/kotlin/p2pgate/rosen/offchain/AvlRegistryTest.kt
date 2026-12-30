@@ -3,6 +3,7 @@ package p2pgate.rosen.offchain
 import java.util.concurrent.CompletableFuture
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import p2pgate.contracts.SigmaBridge
@@ -104,6 +105,164 @@ class AvlRegistryTest {
         val registry = VaultAvlRegistry(manifest).apply { rebuild(journal) }
         repeat(100) { nonce -> registry.apply(confirmCommit(terms(nonce), registry.prepareCommit(vault, terms(nonce)).digest)) }
         assertConfirmedTrees(registry) { registry.helper(vaultId) }
+    }
+
+    @Test
+    fun `copy on an empty tree does not mutate the genesis leaf`() {
+        val empty = SigmaBridge.avlEmptyInsertOnly(40, 32)
+        val genesisDigest = empty.digest()
+        val key = deal(1).disputeKey()
+        val value = deal(1).originId()
+
+        val first = empty.copy()
+        first.insert(key, value)
+        val firstProof = first.proof()
+
+        assertContentEquals(genesisDigest, empty.digest())
+        assertNull(empty.copy().lookupValue(key))
+
+        val second = empty.copy()
+        second.insert(key, value)
+        assertContentEquals(firstProof, second.proof())
+        assertContentEquals(first.digest(), second.digest())
+    }
+
+    @Test
+    fun `failed operation on a snapshot leaves shared tree nodes clean for later proofs`() {
+        val registry = PoolAvlRegistry(manifest).apply { rebuild(journal) }
+        val confirmed = listOf(3, 9, 1, 12, 7).map(::deal)
+        confirmed.forEach { registry.apply(confirmDispute(it, insertDispute(registry, it))) }
+
+        val nextDeal = deal(5)
+        val fresh = SigmaBridge.avlEmptyInsertOnly(40, 32)
+        confirmed.forEach { fresh.insert(it.disputeKey(), it.originId()) }
+        fresh.proof()
+        assertNull(fresh.lookupValue(nextDeal.disputeKey()))
+        fresh.insert(nextDeal.disputeKey(), nextDeal.originId())
+        val expectedProof = fresh.proof()
+
+        // The lookup visits nodes outside the path of the next deal before the duplicate insert fails.
+        val failing = listOf<(SigmaBridge.AvlInsertHelper) -> Unit>(
+            { it.proof() }, { it.digest() }, { it.copy() }, { it.lookupValue(nextDeal.disputeKey()) },
+        )
+        failing.forEach { operation ->
+            val aborted = registry.helper(poolId)
+            assertContentEquals(deal(9).originId(), aborted.lookupValue(deal(9).disputeKey()))
+            aborted.insert(deal(9).disputeKey(), deal(9).originId())
+            assertFailsWith<Exception> { operation(aborted) }
+
+            val afterFailure = registry.helper(poolId)
+            assertNull(afterFailure.lookupValue(nextDeal.disputeKey()))
+            afterFailure.insert(nextDeal.disputeKey(), nextDeal.originId())
+            assertContentEquals(expectedProof, afterFailure.proof())
+            assertContentEquals(fresh.digest(), afterFailure.digest())
+        }
+    }
+
+    @Test
+    fun `mutating returned tree digest bytes does not corrupt the tracked helper`() {
+        val registry = PoolAvlRegistry(manifest).apply { rebuild(journal) }
+        registry.apply(confirmDispute(deal(3), insertDispute(registry, deal(3))))
+        val expected = registry.helper(poolId).digest()
+
+        val exposedTreeDigest = SigmaBridge.avlDigest(registry.helper(poolId).tree())
+        exposedTreeDigest[0] = (exposedTreeDigest[0].toInt() xor 0xff).toByte()
+        assertContentEquals(expected, registry.helper(poolId).digest())
+        assertContentEquals(expected, SigmaBridge.avlDigest(registry.helper(poolId).tree()))
+    }
+
+    @Test
+    fun `lookupValue ignores invalid lengths and infinity sentinel keys without poisoning proofs`() {
+        val helper = SigmaBridge.avlEmptyInsertOnly()
+        assertNull(helper.lookupValue(ByteArray(7) { 1 }))
+        assertNull(helper.lookupValue(ByteArray(8) { 0 }))
+        assertNull(helper.lookupValue(ByteArray(8) { -1 }))
+
+        val key = longBytes(1)
+        val value = ByteArray(32) { 9 }
+        helper.insert(key, value)
+        val verifier = SigmaBridge.avlVerifier(manifest.vaultEmptyTree, helper.proof(), 8, -1)
+        assertTrue(SigmaBridge.avlInsert(verifier, key, value))
+    }
+
+    @Test
+    fun `copy preserves pending operations on the source helper`() {
+        val source = SigmaBridge.avlEmptyInsertOnly(40, 32)
+        val k1 = deal(1).disputeKey()
+        val v1 = deal(1).originId()
+        val k2 = deal(2).disputeKey()
+        val v2 = deal(2).originId()
+
+        source.insert(k1, v1)
+        val snapshot = source.copy()
+        assertContentEquals(v1, snapshot.lookupValue(k1))
+        snapshot.insert(k2, v2)
+        val snapshotProof = snapshot.proof()
+        val sourceProof = source.proof()
+
+        val vSource = SigmaBridge.avlVerifier(manifest.emptyTree, sourceProof, 40, 32)
+        assertTrue(SigmaBridge.avlInsert(vSource, k1, v1))
+        val afterK1 = SigmaBridge.avlVerifierDigest(vSource)
+        assertContentEquals(afterK1, SigmaBridge.avlDigest(snapshot.tree()))
+
+        val vSnap = SigmaBridge.avlVerifier(afterK1, snapshotProof, 40, 32)
+        assertTrue(SigmaBridge.avlInsert(vSnap, k2, v2))
+        assertContentEquals(SigmaBridge.avlVerifierDigest(vSnap), updatedTree(snapshot))
+    }
+
+    @Test
+    fun `concurrent snapshot proofs stay valid while the chain is synchronized`() {
+        val registry = PoolAvlRegistry(manifest).apply { rebuild(journal) }
+        (1..60).map(::deal).forEach { registry.apply(confirmDispute(it, insertDispute(registry, it))) }
+        val (old, new) = journal.chunked(journal.size / 2 + 1)
+        val probeDeal = deal(200)
+        val readers = List(4) { reader ->
+            CompletableFuture.runAsync {
+                val candidate = deal(200 + reader)
+                repeat(80) {
+                    val helper = registry.helper(poolId)
+                    val baseDigest = SigmaBridge.avlDigest(helper.tree())
+                    assertNull(helper.lookupValue(candidate.disputeKey()))
+                    helper.insert(candidate.disputeKey(), candidate.originId())
+                    val proof = helper.proof()
+                    val verifier = SigmaBridge.avlVerifier(baseDigest, proof, 40, 32)
+                    assertTrue(SigmaBridge.avlInsert(verifier, candidate.disputeKey(), candidate.originId()))
+                    assertContentEquals(SigmaBridge.avlVerifierDigest(verifier), updatedTree(helper))
+                }
+            }
+        }
+        do {
+            registry.rebuild(old)
+            new.forEach(registry::apply)
+        } while (!readers.all { it.isDone })
+        readers.forEach { it.get() }
+        // Confirm tracked tree remained usable after concurrent proof traffic.
+        insertDispute(registry, probeDeal)
+    }
+
+    @Test
+    fun `large vault history produces bit-identical proofs without quadratic replay`() {
+        val count = 2_000
+        val registry = VaultAvlRegistry(manifest).apply { rebuild(journal) }
+        repeat(count) { nonce ->
+            val t = terms(nonce)
+            val update = registry.prepareCommit(vault, t)
+            registry.apply(confirmCommit(t, update.digest))
+        }
+        val nextTerms = terms(count)
+        val update = registry.prepareCommit(vault, nextTerms)
+
+        val baseline = SigmaBridge.avlEmptyInsertOnly()
+        repeat(count) { nonce -> baseline.insert(longBytes(nonce + 1L), terms(nonce).dealId) }
+        baseline.proof()
+        val key = longBytes(count + 1L)
+        assertNull(baseline.lookupValue(key))
+        baseline.insert(key, nextTerms.dealId)
+        val expectedProof = baseline.proof()
+        val expectedDigest = SigmaBridge.avlDigest(baseline.tree().updateDigest(SigmaBridge.collFrom(baseline.digest())))
+
+        assertContentEquals(expectedProof, update.proof)
+        assertContentEquals(expectedDigest, update.digest)
     }
 
     /** Synchronizes the journal again and again while other threads take helpers. */

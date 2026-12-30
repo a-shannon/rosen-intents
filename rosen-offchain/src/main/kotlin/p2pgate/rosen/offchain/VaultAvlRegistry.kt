@@ -44,12 +44,22 @@ class VaultAvlRegistry(private val manifest: DeploymentManifest) : ChainAvlRegis
         if (!terms.vaultId.contentEquals(vault.token(0).id.hexToBytes()) || terms.nonce != vault.long(6) + 1) return
         val helper = provers[terms.vaultId.toHex()] ?: error("vault AVL prover is not tracked")
         val key = nonceKey(terms.nonce)
-        val existing = helper.lookupValue(key)
-        if (existing == null) helper.insert(key, terms.dealId) else require(existing.contentEquals(terms.dealId)) { "vault AVL nonce conflict" }
+        val candidate = helper.copy()
+        val existing = candidate.lookupValue(key)
+        val mutated = if (existing == null) {
+            candidate.insert(key, terms.dealId)
+            candidate.proof()
+            true
+        } else {
+            require(existing.contentEquals(terms.dealId)) { "vault AVL nonce conflict" }
+            false
+        }
         val output = transaction.outputs.firstOrNull {
             it.scriptHash == manifest.vaultScriptHash && it.tokens.firstOrNull()?.id == terms.vaultId.toHex()
         } ?: error("missing vault output")
-        require(currentDigest(helper).contentEquals(output.tree(5))) { "vault AVL transition does not match confirmed output" }
+        val next = if (mutated) candidate else helper
+        require(currentDigest(next).contentEquals(output.tree(5))) { "vault AVL transition does not match confirmed output" }
+        if (mutated) provers[terms.vaultId.toHex()] = candidate
     }
 
     fun prepareCommit(vault: RosenBox, terms: RosenDealTerms): VaultAvlUpdate {
