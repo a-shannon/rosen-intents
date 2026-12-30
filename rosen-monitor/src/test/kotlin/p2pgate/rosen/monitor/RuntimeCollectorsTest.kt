@@ -132,6 +132,39 @@ class RuntimeCollectorsTest {
     }
 
     @Test
+    fun `closed deals leave no stale or stuck runtime issue`() = runTest {
+        val fixture = MonitorFixture()
+        fixture.bootstrap()
+        fixture.commit()
+        fixture.sourceReport()
+        val dealId = fixture.store.allDeals().single().dealId
+        var now = 1_000_000L
+        val engine = MockEngine { request ->
+            val body = when (request.url.encodedPath) {
+                "/health/ready" -> """{"ready":true,"reasons":[]}"""
+                "/v1/service/status" -> """{"databaseUp":true}"""
+                "/v1/service/deals/$dealId" -> """{"dealId":"$dealId","confirmedState":"USER_PAID","pendingActions":[{"id":"merge","type":"SERVICE_MERGE","state":"BROADCAST"}]}"""
+                else -> error("unexpected ${request.url}")
+            }
+            respond(body, headers = headersOf(HttpHeaders.ContentType, "application/json"))
+        }
+        val client = HttpClient(engine)
+        val service = ResolvedMonitorEndpoint(MonitorEndpointConfig("service", "http://service", "SERVICE_TOKEN"), "read-token")
+        val collectors = RuntimeCollectors(fixture.store, listOf(service), emptyList(), client, 1_000) { now }
+        collectors.poll()
+        now += 2_000
+        collectors.poll()
+        assertTrue(fixture.store.allIssues().any { it.rule == "ACTION_STUCK" && it.active && it.dealId == dealId })
+
+        fixture.serviceMerge()
+        now += 2_000
+        collectors.poll()
+        assertFalse(fixture.store.allIssues().any { it.key.startsWith("runtime:") && it.active })
+        assertEquals(listOf("service-status"), fixture.store.runtimeSamples().map { it.kind })
+        client.close()
+    }
+
+    @Test
     fun `trace collector discovers redacts and diagnoses incomplete flow`() = runTest {
         val fixture = MonitorFixture()
         fixture.bootstrap()
