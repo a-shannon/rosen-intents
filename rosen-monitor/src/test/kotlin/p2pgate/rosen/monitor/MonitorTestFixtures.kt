@@ -74,8 +74,7 @@ class MonitorFixture(
         submit(ChainTransaction("vaultGenesis-$secondVaultId", height, listOf(funding()), emptyList(), listOf(vaultGenesis(secondVaultId))))
     }
 
-    fun sourceReport(): ChainTransaction {
-        val deal = deal()
+    fun sourceReport(deal: RosenBox = deal()): ChainTransaction {
         val digest = ByteArray(32) { 9 }
         val height = 1021L
         val events = paymentEvents(deal, 0, digest, height, 1100)
@@ -83,8 +82,7 @@ class MonitorFixture(
         return submit(RosenTransactionFactory.sourceReport(indexer, deal, funding(), digest, height, quorum, "sourceReport", 1021))
     }
 
-    fun serviceMerge(): ChainTransaction {
-        val deal = deal()
+    fun serviceMerge(deal: RosenBox = deal()): ChainTransaction {
         val digest = ByteArray(32) { 10 }
         val height = 1220L
         val events = paymentEvents(deal, 1, digest, height, 1220)
@@ -100,9 +98,9 @@ class MonitorFixture(
         indexer, deal(), funding(), "payout-$height", height, if (withDispute) indexer.disputes.values.single().box else null,
     ))
 
-    fun openDispute(kind: Int, height: Int): ChainTransaction = submit(RosenTransactionFactory.openDispute(
+    fun openDispute(kind: Int, height: Int, change: (ChainTransaction) -> ChainTransaction = { it }): ChainTransaction = submit(change(RosenTransactionFactory.openDispute(
         indexer, deal(), funding(), kind, ByteArray(33) { 1 }, byteArrayOf(1), 0, "open-$kind", height,
-    ))
+    )))
 
     fun vote(count: Int, startHeight: Int, digest: ByteArray = ByteArray(32) { 9 }) {
         repeat(count) { index ->
@@ -138,12 +136,18 @@ class MonitorFixture(
         snapshots[transaction.height] = indexer.snapshot()
     }
 
+    /** Records a block with one plain transfer of [input], which no protocol rule recognizes. */
+    fun transfer(height: Int, input: RosenBox = funding()) =
+        reject(ChainTransaction("transfer-$height", height, listOf(input), emptyList(), listOf(funding())))
+
     fun rollback(height: Int) {
         indexer.restore(snapshots.getValue(height))
         store.rollbackTo(height, snapshots.getValue(height))
     }
 
     fun deal() = indexer.deals.values.single().box
+
+    fun deal(dealId: String) = indexer.deals.values.single { it.box.bytes(4).toHex() == dealId }.box
 
     private fun submit(transaction: ChainTransaction): ChainTransaction {
         transaction.outputs.forEach { output ->
@@ -211,7 +215,7 @@ class MonitorFixture(
         )
         return ChainTransaction(
             "admit$index", index + 2, listOf(pool.box, action), emptyList(), listOf(output, permit, action.copy(id = "admit${index + 1}")),
-            context = mapOf(0 to mapOf(1 to byteArrayOf(index.toByte()), 2 to key)),
+            context = mapOf(0 to mapOf(1 to byteArrayOf(index.toByte()), 2 to key, 3 to byteArrayOf(1))),
         )
     }
 
